@@ -1,17 +1,5 @@
-use std::{
-    collections::HashMap,
-    env,
-    fs::File,
-    io::{BufRead, BufReader},
-    process::ExitCode,
-};
+use std::{collections::HashMap, env, fs::File, io::Read, process::ExitCode};
 
-/*
-Input value ranges are as follows:
-
-Station name: non null UTF-8 string of min length 1 character and max length 100 bytes (i.e. this could be 100 one-byte characters, or 50 two-byte characters, etc.)
-Temperature value: non null double between -99.9 (inclusive) and 99.9 (inclusive), always with one fractional digit
-*/
 #[derive(Debug)]
 struct Stats {
     cnt: u32,
@@ -38,11 +26,40 @@ impl Stats {
     }
 }
 
-/// read file in 64k chunks
-const BUF_SIZE: usize = 64 * 1024;
+/// Process a chunk of bytes, handling partial lines at boundaries
+fn process_chunk(data: &[u8]) -> HashMap<String, Stats> {
+    let mut map = HashMap::<String, Stats>::with_capacity(10_000);
+    // SAFETY: rules say so
+    let text = unsafe { std::str::from_utf8_unchecked(data) };
 
-/// Read a delimited file with the format 'city-name;temperature'
-/// Write out a delimited file with the format 'city-name;min;mean;max'
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let (city, temp_str) = line.split_once(';').unwrap();
+        let temp: f32 = temp_str.parse().unwrap();
+
+        map.entry(city.to_string())
+            .and_modify(|stats| {
+                stats.cnt += 1;
+                stats.sum += temp;
+                stats.min = stats.min.min(temp);
+                stats.max = stats.max.max(temp);
+            })
+            .or_insert(Stats::new(temp));
+    }
+
+    map
+}
+
+/// Find the position of the next newline after the given position
+fn find_next_newline(data: &[u8], start: usize) -> Option<usize> {
+    data[start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|p| start + p)
+}
+
 fn main() -> Result<(), ExitCode> {
     let args = env::args().collect::<Vec<_>>();
     if args.len() < 2 {
@@ -50,8 +67,6 @@ fn main() -> Result<(), ExitCode> {
         println!("Usage: one-brc input-file");
         return Err(ExitCode::FAILURE);
     }
-
-    let file = File::open(&args[1]).unwrap();
 
     let num_threads: usize = std::env::var("NTHREADS")
         .ok()
@@ -62,42 +77,37 @@ fn main() -> Result<(), ExitCode> {
                 .unwrap_or(1)
         });
 
-    let lines = BufReader::with_capacity(BUF_SIZE, file)
-        .lines()
-        .map(|r| r.unwrap())
-        .collect::<Vec<String>>();
+    let mut file = File::open(&args[1]).unwrap();
+    let file_size = file.metadata().unwrap().len() as usize;
 
-    let per_thread_chunk_size = lines.len().div_ceil(num_threads);
+    let mut data = Vec::with_capacity(file_size);
+    file.read_to_end(&mut data).unwrap();
 
-    println!("threads: {num_threads}\tper_thread_chunk_size: {per_thread_chunk_size}");
+    let chunk_size = file_size / num_threads;
 
+    println!("threads: {num_threads}\tfile_size: {file_size}\tchunk_size: {chunk_size}");
+
+    // Find chunk boundaries at newlines
+    let mut boundaries = vec![0];
+    for i in 1..num_threads {
+        let approximate_pos = i * chunk_size;
+        if let Some(newline_pos) = find_next_newline(&data, approximate_pos) {
+            boundaries.push(newline_pos + 1); // Start after the newline
+        }
+    }
+    boundaries.push(file_size);
+
+    let data_ref = &data;
     let results: Vec<HashMap<String, Stats>> = std::thread::scope(|s| {
-        let handles: Vec<_> = lines
-            .chunks(per_thread_chunk_size)
-            .map(|chunk| {
-                s.spawn(move || {
-                    let mut map = HashMap::<String, Stats>::with_capacity(10_000);
-
-                    for line in chunk {
-                        let (city, temp_str) = line.split_once(';').unwrap();
-                        let temp: f32 = temp_str.parse().unwrap();
-
-                        map.entry(city.to_string())
-                            .and_modify(|stats| {
-                                stats.cnt += 1;
-                                stats.sum += temp;
-                                stats.min = stats.min.min(temp);
-                                stats.max = stats.max.max(temp);
-                            })
-                            .or_insert(Stats::new(temp));
-                    }
-
-                    map
-                })
+        let handles: Vec<_> = boundaries
+            .windows(2)
+            .map(|window| {
+                let start = window[0];
+                let end = window[1];
+                s.spawn(move || process_chunk(&data_ref[start..end]))
             })
             .collect();
 
-        // Join all handles and collect results
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
@@ -124,7 +134,7 @@ fn main() -> Result<(), ExitCode> {
             stats.max,
         );
     }
-    println!(); // Add newline at end
+    println!();
 
     Ok(())
 }
