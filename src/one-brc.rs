@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     env,
     fs::File,
-    io::{BufReader, Read},
+    io::{BufRead, BufReader},
     process::ExitCode,
 };
 
@@ -15,19 +15,26 @@ Temperature value: non null double between -99.9 (inclusive) and 99.9 (inclusive
 #[derive(Debug)]
 struct Stats {
     cnt: u32,
-    min: i32,
-    max: i32,
-    sum: i32,
+    min: f32,
+    max: f32,
+    sum: f32,
 }
 
 impl Stats {
-    fn new(temp: i32) -> Self {
+    fn new(temp: f32) -> Self {
         Self {
             cnt: 1,
             min: temp,
             max: temp,
             sum: temp,
         }
+    }
+
+    fn merge(&mut self, other: &Stats) {
+        self.cnt += other.cnt;
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+        self.sum += other.sum;
     }
 }
 
@@ -41,114 +48,83 @@ fn main() -> Result<(), ExitCode> {
     if args.len() < 2 {
         println!("Missing input file!");
         println!("Usage: one-brc input-file");
-        Err(ExitCode::FAILURE)
-    } else {
-        match File::open(&args[1]) {
-            Ok(file) => {
-                let mut buffer = vec![0; BUF_SIZE];
-                let mut reader = BufReader::with_capacity(BUF_SIZE, file);
-                let mut map = HashMap::<String, Stats>::with_capacity(10_000);
-                let mut chunk = 0;
-                loop {
-                    match reader.read(&mut buffer) {
-                        Ok(cnt) => {
-                            if cnt == 0 {
-                                println!("eof");
-                                break;
-                            }
+        return Err(ExitCode::FAILURE);
+    }
 
-                            chunk += 1;
-                            println!("processing chunk {chunk}");
+    let file = File::open(&args[1]).unwrap();
 
-                            let mut off = 0usize;
-                            loop {
-                                let nl_off = buffer[off..cnt]
-                                    .iter()
-                                    .position(|c| *c == b'\n')
-                                    .unwrap_or(0);
+    let num_threads: usize = std::env::var("NTHREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        });
 
-                                if nl_off == 0 {
-                                    // no newline so must be at end
-                                    break;
-                                }
+    let lines = BufReader::with_capacity(BUF_SIZE, file)
+        .lines()
+        .map(|r| r.unwrap())
+        .collect::<Vec<String>>();
 
-                                let s = &mut buffer[off..off + nl_off].split(|c| *c == b';');
-                                match (s.next(), s.next()) {
-                                    (Some(c), Some(t)) => {
-                                        let city = std::str::from_utf8(c)
-                                            .unwrap_or("not utf8")
-                                            .to_string();
-                                        let temp = to_i32(t);
+    let per_thread_chunk_size = lines.len().div_ceil(num_threads);
 
-                                        map.entry(city)
-                                            .and_modify(|v| {
-                                                v.cnt += 1;
-                                                v.sum += temp;
-                                                if temp < v.min {
-                                                    v.min = temp;
-                                                } else if temp > v.max {
-                                                    v.max = temp;
-                                                }
-                                            })
-                                            .or_insert(Stats::new(temp));
-                                    }
-                                    _ => panic!("error at offset={off} map size={}", map.len()),
-                                }
+    println!("threads: {num_threads}\tper_thread_chunk_size: {per_thread_chunk_size}");
 
-                                off = off + nl_off + 1;
-                            }
-                        }
-                        Err(_) => return Err(ExitCode::FAILURE),
+    let results: Vec<HashMap<String, Stats>> = std::thread::scope(|s| {
+        let handles: Vec<_> = lines
+            .chunks(per_thread_chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let mut map = HashMap::<String, Stats>::with_capacity(10_000);
+
+                    for line in chunk {
+                        let (city, temp_str) = line.split_once(';').unwrap();
+                        let temp: f32 = temp_str.parse().unwrap();
+
+                        map.entry(city.to_string())
+                            .and_modify(|stats| {
+                                stats.cnt += 1;
+                                stats.sum += temp;
+                                stats.min = stats.min.min(temp);
+                                stats.max = stats.max.max(temp);
+                            })
+                            .or_insert(Stats::new(temp));
                     }
-                }
 
-                map.iter().for_each(|(city, stats)| {
-                    println!(
-                        "{city}:{};{};{}",
-                        stats.min as f32 / 10.0,
-                        (stats.sum as f32 / stats.cnt as f32) / 10.0,
-                        stats.max as f32 / 10.0
-                    );
-                });
+                    map
+                })
+            })
+            .collect();
 
-                Ok(())
-            }
-            Err(_) => Err(ExitCode::FAILURE),
+        // Join all handles and collect results
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    // Merge all hashmaps from all threads
+    let mut final_map = HashMap::<String, Stats>::new();
+    for thread_map in results {
+        for (city, stats) in thread_map {
+            final_map
+                .entry(city)
+                .and_modify(|existing| existing.merge(&stats))
+                .or_insert(stats);
         }
     }
-}
 
-fn to_i32(bytes: &[u8]) -> i32 {
-    let mut result = 0i32;
-    let mut negative = false;
+    let mut items: Vec<_> = final_map.iter().collect();
+    items.sort_by_key(|&(k, _)| k);
 
-    for (i, &b) in bytes.iter().enumerate() {
-        if i == 0 && b == b'-' {
-            negative = true;
-            continue;
-        }
-        if b == b'.' {
-            continue;
-        }
-        result = result * 10 + (b - b'0') as i32;
+    for (city, stats) in items {
+        print!(
+            "{}={:.1}/{:.1}/{:.1},",
+            city,
+            stats.min,
+            stats.sum / (stats.cnt as f32),
+            stats.max,
+        );
     }
+    println!(); // Add newline at end
 
-    if negative {
-        result = -result;
-    }
-
-    result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_toi32() {
-        assert_eq!(999i32, to_i32("99.9".as_bytes()));
-        assert_eq!(101i32, to_i32("10.1".as_bytes()));
-        assert_eq!(-101i32, to_i32("-10.1".as_bytes()));
-        assert_eq!(-11i32, to_i32("-1.1".as_bytes()));
-    }
+    Ok(())
 }
