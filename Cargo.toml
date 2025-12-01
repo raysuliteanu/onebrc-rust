@@ -10,5 +10,7 @@ path = "src/one-brc.rs"
 [profile.release]
 lto = "fat"
 debug = true
+panic = "abort"
 
 [dependencies]
+libc = "0.2.178"

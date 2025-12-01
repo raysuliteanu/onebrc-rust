@@ -1,5 +1,5 @@
 /target
 data
-perf.data
+perf.data*
 prof*.json
 setup_perf.sh
