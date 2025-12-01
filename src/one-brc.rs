@@ -1,4 +1,4 @@
-use std::{collections::HashMap, env, fs::File, io::Read, process::ExitCode};
+use std::{collections::HashMap, env, fs::File, io::Read, process::ExitCode, thread};
 
 #[derive(Debug)]
 struct Stats {
@@ -52,7 +52,6 @@ fn process_chunk(data: &[u8]) -> HashMap<String, Stats> {
     map
 }
 
-/// Find the position of the next newline after the given position
 fn find_next_newline(data: &[u8], start: usize) -> Option<usize> {
     data[start..]
         .iter()
@@ -72,7 +71,7 @@ fn main() -> Result<(), ExitCode> {
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| {
-            std::thread::available_parallelism()
+            thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(1)
         });
@@ -88,6 +87,7 @@ fn main() -> Result<(), ExitCode> {
     println!("threads: {num_threads}\tfile_size: {file_size}\tchunk_size: {chunk_size}");
 
     // Find chunk boundaries at newlines
+    // first chunk always starts at 0
     let mut boundaries = vec![0];
     for i in 1..num_threads {
         let approximate_pos = i * chunk_size;
@@ -95,10 +95,11 @@ fn main() -> Result<(), ExitCode> {
             boundaries.push(newline_pos + 1); // Start after the newline
         }
     }
+    // last boundary ends at file length
     boundaries.push(file_size);
 
     let data_ref = &data;
-    let results: Vec<HashMap<String, Stats>> = std::thread::scope(|s| {
+    let results: Vec<HashMap<String, Stats>> = thread::scope(|s| {
         let handles: Vec<_> = boundaries
             .windows(2)
             .map(|window| {
@@ -111,7 +112,7 @@ fn main() -> Result<(), ExitCode> {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
-    // Merge all hashmaps from all threads
+    // Merge all hashmaps from all threads ...
     let mut final_map = HashMap::<String, Stats>::new();
     for thread_map in results {
         for (city, stats) in thread_map {
@@ -122,6 +123,9 @@ fn main() -> Result<(), ExitCode> {
         }
     }
 
+    // ... and then sort the resulting map, per requirements
+    // NOTE: tried converting HashMap to BTreeMap since that would result in a sorted map but
+    // wasn't faster than sorting like this
     let mut items: Vec<_> = final_map.iter().collect();
     items.sort_by_key(|&(k, _)| k);
 
