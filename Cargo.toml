@@ -3,6 +3,10 @@ name = "one-brc-rust"
 version = "0.1.0"
 edition = "2024"
 
+[[bin]]
+name = "onebrc"
+path = "src/one-brc.rs"
+
 [profile.release]
 lto = "fat"
 debug = true
