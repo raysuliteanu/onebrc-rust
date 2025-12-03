@@ -37,8 +37,8 @@ impl Stats {
     }
 }
 
-fn offset_to_string(src: &[u8], start: usize, len: usize) -> String {
-    unsafe { str::from_utf8_unchecked(&src[start..start + len]) }.to_string()
+fn offset_to_string(src: &[u8], start: usize, len: usize) -> &str {
+    unsafe { str::from_utf8_unchecked(&src[start..start + len]) }
 }
 
 fn offset_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
@@ -73,8 +73,8 @@ fn fast_parse_f32(src: &[u8], start: usize, len: usize) -> f32 {
     if negative { -result } else { result }
 }
 
-fn process_chunk(data: &[u8]) -> HashMap<String, Stats> {
-    let mut map = HashMap::<String, Stats>::with_capacity(10_000);
+fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
+    let mut map = HashMap::<&str, Stats>::with_capacity(10_000);
     let mut start = 0usize;
     loop {
         if start >= data.len() {
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     boundaries.push(file_size);
 
     let data_ref = &data;
-    let results: Vec<HashMap<String, Stats>> = std::thread::scope(|s| {
+    let results: Vec<HashMap<&str, Stats>> = std::thread::scope(|s| {
         let handles: Vec<_> = boundaries
             .windows(2)
             .map(|window| {
@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     // Merge all hashmaps from all threads
-    let mut final_map = HashMap::<String, Stats>::new();
+    let mut final_map = HashMap::<&str, Stats>::new();
     for thread_map in results {
         for (station, stats) in thread_map {
             final_map
