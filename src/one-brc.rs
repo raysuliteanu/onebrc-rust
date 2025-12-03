@@ -1,6 +1,6 @@
 use libc::{mmap, off_t};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env,
     error::Error,
     fs::File,
@@ -161,20 +161,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     // Merge all hashmaps from all threads
-    let mut final_map = HashMap::<&str, Stats>::new();
+    let mut final_map = BTreeMap::<&str, Stats>::new();
     for thread_map in results {
         for (station, stats) in thread_map {
-            final_map
-                .entry(station)
-                .and_modify(|existing| existing.merge(&stats))
-                .or_insert(stats);
+            if let Some(existing_stats) = final_map.get_mut(station) {
+                existing_stats.merge(&stats);
+            } else {
+                final_map.insert(station, stats);
+            }
         }
     }
 
-    let mut items: Vec<_> = final_map.iter().collect();
-    items.sort_by_key(|&(k, _)| k);
-
-    for (station, stats) in items {
+    for (station, stats) in final_map {
         print!(
             "{}={:.1}/{:.1}/{:.1},",
             station,
