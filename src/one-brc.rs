@@ -66,9 +66,7 @@ fn fast_parse_f32(src: &[u8], start: usize, len: usize) -> f32 {
     i += 1;
 
     // Parse decimal (always one digit for 1BRC)
-    if i < len {
-        result += (bytes[i] - b'0') as f32 * 0.1;
-    }
+    result += (bytes[i] - b'0') as f32 * 0.1;
 
     if negative { -result } else { result }
 }
@@ -144,16 +142,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
-                .map(|n| n.get().min(8))
+                .map(|n| n.get())
                 .unwrap_or(1)
         });
 
     let file = File::open(&args[1]).unwrap();
-    let raw_fd = file.as_raw_fd();
-    let file_size = file_len(raw_fd).unwrap() as usize;
 
-    let data = Mmap::new(file_size, libc::PROT_READ, libc::MAP_SHARED, raw_fd, 0)?;
-
+    let data = Mmap::new(file);
+    let file_size = data.len;
     let chunk_size = file_size / num_threads;
 
     println!("threads: {num_threads}\tfile_size: {file_size}\tchunk_size: {chunk_size}");
@@ -198,15 +194,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     items.sort_by_key(|&(k, _)| k);
 
     for (station, stats) in final_map {
-        print!(
-            "{}={:.1}/{:.1}/{:.1},",
+        println!(
+            "{}={:.1}/{:.1}/{:.1}",
             station,
             stats.min,
             stats.sum / (stats.cnt as f32),
             stats.max,
         );
     }
-    println!();
 
     Ok(())
 }
@@ -229,36 +224,28 @@ unsafe impl Send for Mmap {}
 unsafe impl Sync for Mmap {}
 
 impl Mmap {
-    fn new(
-        len: usize,
-        prot: libc::c_int,
-        flags: libc::c_int,
-        file: RawFd,
-        offset: u64,
-    ) -> io::Result<Self> {
-        let page_size = Mmap::page_size();
-        let alignment = offset % page_size as u64;
-        let aligned_offset = offset - alignment;
-        let map_len = len + alignment as usize;
-        let map_offset = alignment as usize;
+    fn new(file: File) -> Self {
+        let raw_fd = file.as_raw_fd();
+        let len = file_len(raw_fd).unwrap() as usize;
+        let map_offset = 0;
         unsafe {
             let ptr = mmap(
                 ptr::null_mut(),
-                map_len as libc::size_t,
-                prot,
-                flags,
-                file,
-                aligned_offset as off_t,
+                len as libc::size_t,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                raw_fd,
+                map_offset as off_t,
             );
 
             if ptr == libc::MAP_FAILED {
                 let err = io::Error::last_os_error();
-                Err(err)
+                panic!("{err:?}");
             } else {
                 // Hint to kernel: sequential access pattern with aggressive readahead
-                libc::madvise(ptr, map_len, libc::MADV_SEQUENTIAL);
-                libc::madvise(ptr, map_len, libc::MADV_WILLNEED);
-                Ok(Self::from_raw_parts(ptr, len, map_offset))
+                libc::madvise(ptr, len, libc::MADV_SEQUENTIAL);
+                libc::madvise(ptr, len, libc::MADV_WILLNEED);
+                Self::from_raw_parts(ptr, len, map_offset)
             }
         }
     }
