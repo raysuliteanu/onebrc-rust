@@ -42,8 +42,35 @@ fn offset_to_string(src: &[u8], start: usize, len: usize) -> String {
 }
 
 fn offset_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
-    let temp_str = unsafe { str::from_utf8_unchecked(&src[start..start + len]) };
-    temp_str.parse().unwrap()
+    fast_parse_f32(src, start, len)
+}
+
+fn fast_parse_f32(src: &[u8], start: usize, len: usize) -> f32 {
+    let bytes = &src[start..start + len];
+    let mut result = 0.0f32;
+    let mut negative = false;
+    let mut i = 0;
+
+    if bytes[0] == b'-' {
+        negative = true;
+        i = 1;
+    }
+
+    // Parse integer part
+    while i < len && bytes[i] != b'.' {
+        result = result * 10.0 + (bytes[i] - b'0') as f32;
+        i += 1;
+    }
+
+    // Skip '.'
+    i += 1;
+
+    // Parse decimal (always one digit for 1BRC)
+    if i < len {
+        result += (bytes[i] - b'0') as f32 * 0.1;
+    }
+
+    if negative { -result } else { result }
 }
 
 fn process_chunk(data: &[u8]) -> HashMap<String, Stats> {
@@ -62,14 +89,14 @@ fn process_chunk(data: &[u8]) -> HashMap<String, Stats> {
         let temp: f32 = offset_to_f32(data, start, len);
         start = start + len + 1;
 
-        map.entry(station)
-            .and_modify(|stats| {
-                stats.cnt += 1;
-                stats.sum += temp;
-                stats.min = stats.min.min(temp);
-                stats.max = stats.max.max(temp);
-            })
-            .or_insert(Stats::new(temp));
+        if let Some(stats) = map.get_mut(&station) {
+            stats.cnt += 1;
+            stats.sum += temp;
+            stats.min = stats.min.min(temp);
+            stats.max = stats.max.max(temp);
+        } else {
+            map.insert(station, Stats::new(temp));
+        }
     }
 
     map
@@ -205,6 +232,9 @@ impl Mmap {
                 let err = io::Error::last_os_error();
                 Err(err)
             } else {
+                // Hint to kernel: sequential access pattern with aggressive readahead
+                libc::madvise(ptr, map_len, libc::MADV_SEQUENTIAL);
+                libc::madvise(ptr, map_len, libc::MADV_WILLNEED);
                 Ok(Self::from_raw_parts(ptr, len, map_offset))
             }
         }
