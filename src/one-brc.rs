@@ -81,11 +81,33 @@ fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
             break;
         }
 
-        let len = data[start..].iter().position(|b| *b == b';').unwrap();
+        let chunk = &data[start..];
+        let len = unsafe {
+            let ptr = libc::memchr(
+                chunk.as_ptr() as *const libc::c_void,
+                b';' as libc::c_int,
+                chunk.len(),
+            );
+            if ptr.is_null() {
+                panic!("semicolon not found");
+            }
+            (ptr as usize) - (chunk.as_ptr() as usize)
+        };
         let station = offset_to_string(data, start, len);
         start = start + len + 1;
 
-        let len = data[start..].iter().position(|b| *b == b'\n').unwrap();
+        let chunk = &data[start..];
+        let len = unsafe {
+            let ptr = libc::memchr(
+                chunk.as_ptr() as *const libc::c_void,
+                b'\n' as libc::c_int,
+                chunk.len(),
+            );
+            if ptr.is_null() {
+                panic!("newline not found");
+            }
+            (ptr as usize) - (chunk.as_ptr() as usize)
+        };
         let temp: f32 = offset_to_f32(data, start, len);
         start = start + len + 1;
 
@@ -122,7 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or_else(|| {
             std::thread::available_parallelism()
-                .map(|n| n.get())
+                .map(|n| n.get().min(8))
                 .unwrap_or(1)
         });
 
@@ -161,7 +183,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     // Merge all hashmaps from all threads
-    let mut final_map = BTreeMap::<&str, Stats>::new();
+    let mut final_map = HashMap::<&str, Stats>::new();
     for thread_map in results {
         for (station, stats) in thread_map {
             if let Some(existing_stats) = final_map.get_mut(station) {
@@ -171,6 +193,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+
+    let mut items = final_map.iter().collect::<Vec<_>>();
+    items.sort_by_key(|&(k, _)| k);
 
     for (station, stats) in final_map {
         print!(
