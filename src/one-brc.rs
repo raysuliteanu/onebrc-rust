@@ -1,6 +1,6 @@
 use libc::{mmap, off_t};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     env,
     error::Error,
     fs::File,
