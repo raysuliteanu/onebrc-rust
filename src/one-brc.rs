@@ -37,15 +37,11 @@ impl Stats {
     }
 }
 
-fn offset_to_string(src: &[u8], start: usize, len: usize) -> &str {
+fn bytes_to_str(src: &[u8], start: usize, len: usize) -> &str {
     unsafe { str::from_utf8_unchecked(&src[start..start + len]) }
 }
 
-fn offset_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
-    fast_parse_f32(src, start, len)
-}
-
-fn fast_parse_f32(src: &[u8], start: usize, len: usize) -> f32 {
+fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
     let bytes = &src[start..start + len];
     let mut result = 0.0f32;
     let mut negative = false;
@@ -71,6 +67,8 @@ fn fast_parse_f32(src: &[u8], start: usize, len: usize) -> f32 {
     if negative { -result } else { result }
 }
 
+/// read `data` from start to end looking for "station;temp\n" and saving
+/// to HashMap(station, delim)
 fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
     let mut map = HashMap::<&str, Stats>::with_capacity(10_000);
     let mut start = 0usize;
@@ -79,34 +77,14 @@ fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
             break;
         }
 
-        let chunk = &data[start..];
-        let len = unsafe {
-            let ptr = libc::memchr(
-                chunk.as_ptr() as *const libc::c_void,
-                b';' as libc::c_int,
-                chunk.len(),
-            );
-            if ptr.is_null() {
-                panic!("semicolon not found");
-            }
-            (ptr as usize) - (chunk.as_ptr() as usize)
-        };
-        let station = offset_to_string(data, start, len);
+        let len = find_len_to_delim(&data[start..], b';');
+        let station = bytes_to_str(data, start, len);
+
         start = start + len + 1;
 
-        let chunk = &data[start..];
-        let len = unsafe {
-            let ptr = libc::memchr(
-                chunk.as_ptr() as *const libc::c_void,
-                b'\n' as libc::c_int,
-                chunk.len(),
-            );
-            if ptr.is_null() {
-                panic!("newline not found");
-            }
-            (ptr as usize) - (chunk.as_ptr() as usize)
-        };
-        let temp: f32 = offset_to_f32(data, start, len);
+        let len = find_len_to_delim(&data[start..], b'\n');
+        let temp: f32 = bytes_to_f32(data, start, len);
+
         start = start + len + 1;
 
         if let Some(stats) = map.get_mut(&station) {
@@ -120,6 +98,20 @@ fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
     }
 
     map
+}
+
+fn find_len_to_delim(chunk: &[u8], delim: u8) -> usize {
+    unsafe {
+        let ptr = libc::memchr(
+            chunk.as_ptr() as *const libc::c_void,
+            delim as libc::c_int,
+            chunk.len(),
+        );
+        if ptr.is_null() {
+            panic!("{delim} not found");
+        }
+        (ptr as usize) - (chunk.as_ptr() as usize)
+    }
 }
 
 fn find_next_newline(data: &[u8], start: usize) -> Option<usize> {
