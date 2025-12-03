@@ -2,7 +2,6 @@ use libc::{mmap, off_t};
 use std::{
     collections::HashMap,
     env,
-    error::Error,
     fs::File,
     io::{self},
     mem::ManuallyDrop,
@@ -121,12 +120,12 @@ fn find_next_newline(data: &[u8], start: usize) -> Option<usize> {
         .map(|p| start + p)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
     let args = env::args().collect::<Vec<_>>();
     if args.len() < 2 {
         println!("Missing input file!");
         println!("Usage: one-brc input-file");
-        return Err("Missing input file".into());
+        panic!("Missing input file");
     }
 
     let num_threads: usize = std::env::var("NTHREADS")
@@ -185,17 +184,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut items = final_map.iter().collect::<Vec<_>>();
     items.sort_by_key(|&(k, _)| k);
 
-    for (station, stats) in final_map {
-        println!(
-            "{}={:.1}/{:.1}/{:.1}",
-            station,
-            stats.min,
-            stats.sum / (stats.cnt as f32),
-            stats.max,
-        );
+    if env::var("PRINT").is_ok() {
+        for (station, stats) in final_map {
+            println!(
+                "{}={:.1}/{:.1}/{:.1}",
+                station,
+                stats.min,
+                stats.sum / (stats.cnt as f32),
+                stats.max,
+            );
+        }
     }
-
-    Ok(())
 }
 
 pub struct Mmap {
