@@ -3,12 +3,45 @@ use std::{
     collections::HashMap,
     env,
     fs::File,
+    hash::{BuildHasher, Hasher},
     io::{self},
     mem::ManuallyDrop,
     os::fd::{AsRawFd, FromRawFd, RawFd},
     ptr,
     sync::atomic::{AtomicUsize, Ordering},
 };
+
+struct CustomHasherBuilder;
+impl BuildHasher for CustomHasherBuilder {
+    type Hasher = CustomHasher;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        CustomHasher { hash: 0 }
+    }
+}
+
+struct CustomHasher {
+    hash: u64,
+}
+
+impl Hasher for CustomHasher {
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    /// since we're already creating a good hash from hash_str() in process_chunk() to create the
+    /// key for the map, the HashMap doesn't need to then hash that already good key value; so this
+    /// custom hasher just uses whatever the key is as the hash i.e. don't double hash; shaved off
+    /// a few tenths.
+    fn write(&mut self, _bytes: &[u8]) {
+        // This shouldn't be called for u64 keys
+        unreachable!("write() should not be called for u64 keys");
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.hash = i;
+    }
+}
 
 #[derive(Debug)]
 struct Stats<'a> {
@@ -79,8 +112,11 @@ fn bytes_to_f64(src: &[u8], start: usize, len: usize) -> f64 {
 
 /// read `data` from start to end looking for "station;temp\n" and saving
 /// to HashMap(station, delim)
-fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
-    let mut map = HashMap::<u64, Stats>::with_capacity(10_000);
+fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>, CustomHasherBuilder> {
+    let mut map = HashMap::<u64, Stats, CustomHasherBuilder>::with_capacity_and_hasher(
+        10_000,
+        CustomHasherBuilder {},
+    );
     let mut start = 0usize;
     loop {
         if start >= data.len() {
@@ -168,7 +204,7 @@ fn main() {
     boundaries.push(file_size);
 
     let data_ref = &data;
-    let results: Vec<HashMap<u64, Stats>> = std::thread::scope(|s| {
+    let results: Vec<HashMap<u64, Stats, CustomHasherBuilder>> = std::thread::scope(|s| {
         let handles: Vec<_> = boundaries
             .windows(2)
             .map(|window| {
@@ -182,7 +218,10 @@ fn main() {
     });
 
     // Merge all hashmaps from all threads
-    let mut final_map = HashMap::<u64, Stats>::new();
+    let mut final_map = HashMap::<u64, Stats, CustomHasherBuilder>::with_capacity_and_hasher(
+        10_000,
+        CustomHasherBuilder {},
+    );
     for thread_map in results {
         for (station, stats) in thread_map {
             if let Some(existing_stats) = final_map.get_mut(&station) {
@@ -196,7 +235,7 @@ fn main() {
     print_output(final_map);
 }
 
-fn print_output(map: HashMap<u64, Stats>) {
+fn print_output(map: HashMap<u64, Stats, CustomHasherBuilder>) {
     if env::var("PRINT").is_ok() {
         let mut items = map.iter().collect::<Vec<_>>();
         items.sort_by_key(|&(_, stats)| stats.station);
@@ -326,5 +365,28 @@ fn file_len(file: RawFd) -> io::Result<u64> {
     unsafe {
         let file = ManuallyDrop::new(File::from_raw_fd(file));
         Ok(file.metadata()?.len())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_custom_hasher() {
+        let mut map: HashMap<u64, &str, CustomHasherBuilder> =
+            HashMap::with_hasher(CustomHasherBuilder {});
+
+        let key1 = hash_str("Dublin");
+        let key2 = hash_str("London");
+
+        map.insert(key1, "Dublin");
+        map.insert(key2, "London");
+
+        assert_eq!(map.get(&key1), Some(&"Dublin"));
+        assert_eq!(map.get(&key2), Some(&"London"));
+
+        let hasher = map.hasher();
+        assert_eq!(hasher.hash_one(key1), key1);
+        assert_eq!(hasher.hash_one(key2), key2);
     }
 }
