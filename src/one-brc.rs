@@ -14,13 +14,13 @@ use std::{
 struct Stats<'a> {
     station: &'a str,
     cnt: u32,
-    min: f32,
-    max: f32,
-    sum: f32,
+    min: f64,
+    max: f64,
+    sum: f64,
 }
 
 impl<'a> Stats<'a> {
-    fn new(station: &'a str, temp: f32) -> Self {
+    fn new(station: &'a str, temp: f64) -> Self {
         Self {
             station,
             cnt: 1,
@@ -51,9 +51,9 @@ fn hash_str(s: &str) -> u64 {
     hash
 }
 
-fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
+fn bytes_to_f64(src: &[u8], start: usize, len: usize) -> f64 {
     let bytes = &src[start..start + len];
-    let mut result = 0.0f32;
+    let mut result = 0.0f64;
     let mut negative = false;
     let mut i = 0;
 
@@ -64,7 +64,7 @@ fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
 
     // Parse integer part
     while i < len && bytes[i] != b'.' {
-        result = result * 10.0 + (bytes[i] - b'0') as f32;
+        result = result * 10.0 + (bytes[i] - b'0') as f64;
         i += 1;
     }
 
@@ -72,7 +72,7 @@ fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
     i += 1;
 
     // Parse decimal (always one digit for 1BRC)
-    result += (bytes[i] - b'0') as f32 * 0.1;
+    result += (bytes[i] - b'0') as f64 * 0.1;
 
     if negative { -result } else { result }
 }
@@ -94,7 +94,7 @@ fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
         start = start + len + 1;
 
         let len = find_len_to_delim(&data[start..], b'\n');
-        let temp: f32 = bytes_to_f32(data, start, len);
+        let temp: f64 = bytes_to_f64(data, start, len);
 
         start = start + len + 1;
 
@@ -155,7 +155,7 @@ fn main() {
     let file_size = data.len;
     let chunk_size = file_size / num_threads;
 
-    println!("threads: {num_threads}\tfile_size: {file_size}\tchunk_size: {chunk_size}");
+    eprintln!("threads: {num_threads}\tfile_size: {file_size}\tchunk_size: {chunk_size}");
 
     // Find chunk boundaries at newlines
     let mut boundaries = vec![0];
@@ -193,19 +193,29 @@ fn main() {
         }
     }
 
-    let mut items = final_map.iter().collect::<Vec<_>>();
-    items.sort_by_key(|&(_, stats)| stats.station);
+    print_output(final_map);
+}
 
+fn print_output(map: HashMap<u64, Stats>) {
     if env::var("PRINT").is_ok() {
-        for (_, stats) in items {
-            println!(
+        let mut items = map.iter().collect::<Vec<_>>();
+        items.sort_by_key(|&(_, stats)| stats.station);
+        let mut items = items.iter().peekable();
+
+        print!("{{");
+        while let Some((_, stats)) = items.next() {
+            print!(
                 "{}={:.1}/{:.1}/{:.1}",
                 stats.station,
                 stats.min,
-                stats.sum / (stats.cnt as f32),
+                stats.sum / (stats.cnt as f64),
                 stats.max,
             );
+            if items.peek().is_some() {
+                print!(", ");
+            }
         }
+        println!("}}");
     }
 }
 
