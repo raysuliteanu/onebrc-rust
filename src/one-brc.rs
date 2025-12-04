@@ -1,4 +1,7 @@
+#![feature(portable_simd)]
+
 use libc::{mmap, off_t};
+use std::simd::{prelude::*, u8x16};
 use std::{
     collections::HashMap,
     env,
@@ -77,6 +80,54 @@ fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
     if negative { -result } else { result }
 }
 
+fn find_delims_simd(data: &[u8]) -> (usize, usize) {
+    const LANES: usize = 16;
+    let semicolon = u8x16::splat(b';');
+    let newline = u8x16::splat(b'\n');
+
+    let mut i = 0;
+    let mut semi_pos = None;
+
+    // SIMD scan
+    while i + LANES <= data.len() {
+        let chunk = u8x16::from_slice(&data[i..i + LANES]);
+
+        // Compare all bytes at once
+        let semi_mask = chunk.simd_eq(semicolon);
+        let newl_mask = chunk.simd_eq(newline);
+
+        // Convert masks to bitmasks
+        let semi_bits = semi_mask.to_bitmask();
+        let newl_bits = newl_mask.to_bitmask();
+
+        // Find semicolon if we haven't yet
+        if semi_pos.is_none() && semi_bits != 0 {
+            semi_pos = Some(i + semi_bits.trailing_zeros() as usize);
+        }
+
+        // Find newline (must come after semicolon)
+        if let Some(semi_pos) = semi_pos
+            && newl_bits != 0
+        {
+            let newl = i + newl_bits.trailing_zeros() as usize;
+            return (semi_pos, newl);
+        }
+
+        i += LANES;
+    }
+
+    // Scalar fallback for remaining bytes
+    let semi = if let Some(pos) = semi_pos {
+        pos
+    } else {
+        i + data[i..].iter().position(|&b| b == b';').unwrap()
+    };
+
+    let newl = data[semi + 1..].iter().position(|&b| b == b'\n').unwrap() + semi + 1;
+
+    (semi, newl)
+}
+
 /// read `data` from start to end looking for "station;temp\n" and saving
 /// to HashMap(station, delim)
 fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
@@ -87,16 +138,14 @@ fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
             break;
         }
 
-        let len = find_len_to_delim(&data[start..], b';');
-        let station = bytes_to_str(data, start, len);
+        let (semi_offset, newl_offset) = find_delims_simd(&data[start..]);
+
+        let station = bytes_to_str(data, start, semi_offset);
         let hash = hash_str(station);
 
-        start = start + len + 1;
+        let temp = bytes_to_f32(data, start + semi_offset + 1, newl_offset - semi_offset - 1);
 
-        let len = find_len_to_delim(&data[start..], b'\n');
-        let temp: f32 = bytes_to_f32(data, start, len);
-
-        start = start + len + 1;
+        start = start + newl_offset + 1;
 
         if let Some(stats) = map.get_mut(&hash) {
             stats.cnt += 1;
@@ -109,20 +158,6 @@ fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
     }
 
     map
-}
-
-fn find_len_to_delim(chunk: &[u8], delim: u8) -> usize {
-    unsafe {
-        let ptr = libc::memchr(
-            chunk.as_ptr() as *const libc::c_void,
-            delim as libc::c_int,
-            chunk.len(),
-        );
-        if ptr.is_null() {
-            panic!("{delim} not found");
-        }
-        (ptr as usize) - (chunk.as_ptr() as usize)
-    }
 }
 
 fn find_next_newline(data: &[u8], start: usize) -> Option<usize> {
