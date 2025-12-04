@@ -3,3 +3,4 @@ data
 perf.data*
 prof*.json
 setup_perf.sh
+*.sav
