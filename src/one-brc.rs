@@ -11,16 +11,18 @@ use std::{
 };
 
 #[derive(Debug)]
-struct Stats {
+struct Stats<'a> {
+    station: &'a str,
     cnt: u32,
     min: f32,
     max: f32,
     sum: f32,
 }
 
-impl Stats {
-    fn new(temp: f32) -> Self {
+impl<'a> Stats<'a> {
+    fn new(station: &'a str, temp: f32) -> Self {
         Self {
+            station,
             cnt: 1,
             min: temp,
             max: temp,
@@ -38,6 +40,15 @@ impl Stats {
 
 fn bytes_to_str(src: &[u8], start: usize, len: usize) -> &str {
     unsafe { str::from_utf8_unchecked(&src[start..start + len]) }
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64; // FNV-1a offset basis
+    for byte in s.bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3); // FNV-1a prime
+    }
+    hash
 }
 
 fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
@@ -68,8 +79,8 @@ fn bytes_to_f32(src: &[u8], start: usize, len: usize) -> f32 {
 
 /// read `data` from start to end looking for "station;temp\n" and saving
 /// to HashMap(station, delim)
-fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
-    let mut map = HashMap::<&str, Stats>::with_capacity(10_000);
+fn process_chunk(data: &[u8]) -> HashMap<u64, Stats<'_>> {
+    let mut map = HashMap::<u64, Stats>::with_capacity(10_000);
     let mut start = 0usize;
     loop {
         if start >= data.len() {
@@ -78,6 +89,7 @@ fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
 
         let len = find_len_to_delim(&data[start..], b';');
         let station = bytes_to_str(data, start, len);
+        let hash = hash_str(station);
 
         start = start + len + 1;
 
@@ -86,13 +98,13 @@ fn process_chunk(data: &[u8]) -> HashMap<&str, Stats> {
 
         start = start + len + 1;
 
-        if let Some(stats) = map.get_mut(&station) {
+        if let Some(stats) = map.get_mut(&hash) {
             stats.cnt += 1;
             stats.sum += temp;
             stats.min = stats.min.min(temp);
             stats.max = stats.max.max(temp);
         } else {
-            map.insert(station, Stats::new(temp));
+            map.insert(hash, Stats::new(station, temp));
         }
     }
 
@@ -156,7 +168,7 @@ fn main() {
     boundaries.push(file_size);
 
     let data_ref = &data;
-    let results: Vec<HashMap<&str, Stats>> = std::thread::scope(|s| {
+    let results: Vec<HashMap<u64, Stats>> = std::thread::scope(|s| {
         let handles: Vec<_> = boundaries
             .windows(2)
             .map(|window| {
@@ -170,10 +182,10 @@ fn main() {
     });
 
     // Merge all hashmaps from all threads
-    let mut final_map = HashMap::<&str, Stats>::new();
+    let mut final_map = HashMap::<u64, Stats>::new();
     for thread_map in results {
         for (station, stats) in thread_map {
-            if let Some(existing_stats) = final_map.get_mut(station) {
+            if let Some(existing_stats) = final_map.get_mut(&station) {
                 existing_stats.merge(&stats);
             } else {
                 final_map.insert(station, stats);
@@ -182,13 +194,13 @@ fn main() {
     }
 
     let mut items = final_map.iter().collect::<Vec<_>>();
-    items.sort_by_key(|&(k, _)| k);
+    items.sort_by_key(|&(_, stats)| stats.station);
 
     if env::var("PRINT").is_ok() {
-        for (station, stats) in final_map {
+        for (_, stats) in items {
             println!(
                 "{}={:.1}/{:.1}/{:.1}",
-                station,
+                stats.station,
                 stats.min,
                 stats.sum / (stats.cnt as f32),
                 stats.max,
