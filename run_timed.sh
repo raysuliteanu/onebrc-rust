@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 
-cargo b --release
+MALLOC_CONF="thp:always,metadata_thp:always" cargo b --release
 time "$CARGO_TARGET_DIR"/release/onebrc "$@"
